@@ -92,13 +92,29 @@ Item {
     return share ? fullBrowsePath(share) : ""
   }
 
+  // ------------------------------------------------------------ raw parsing
+
+  // Read the shares file as raw JSON and hand each entry to applyRawShares
+  // so v1 passwords can be migrated. The FileView text is still the only
+  // config source; this just re-parses it without Model.parseSharesFile's
+  // password stripping.
+  function reloadSharesFromText(text) {
+    var parsed
+    try { parsed = JSON.parse(String(text || "").trim()) } catch (e) { applyShares([]); return }
+    var list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.shares) ? parsed.shares : [])
+    applyRawShares(list)
+  }
+
   // ------------------------------------------------------------- persistence
 
+  // Shares never carry passwords past this point; persist() can serialize
+  // them as-is. The file is written by persistProc, which creates it with
+  // 0600 from birth (umask 077 + symlink refusal), so no credential-adjacent
+  // window and no pathname-only chmod afterwards.
   function persist() {
-    var payload = { version: 1, shares: shares }
-    configFile.setText(JSON.stringify(payload, null, 2) + "\n")
-    // setText is async; chmod immediately would race the file into existence.
-    chmodTimer.restart()
+    persistProc.text = JSON.stringify({ version: 1, shares: shares }, null, 2) + "\n"
+    persistProc.running = false   // reset if somehow still running
+    persistProc.running = true
   }
 
   function applyShares(list) {
@@ -108,24 +124,60 @@ Item {
     scheduleAutoMount()
   }
 
-  function addShare(fields) {
-    var share = Model.normalizeShare(fields)
-    if (!share) return "Server and share are required"
-    // Reuse an existing id so editing the same target updates in place.
-    for (var i = 0; i < shares.length; i++) {
-      if (shares[i].id === share.id) {
-        var copy = shares.slice()
-        copy[i] = share
-        shares = copy
-        persist()
-        scheduleAutoMount()
-        return ""
+  // Version-1 config persisted passwords in shares.json. On load, move each
+  // stored password into the keyring (stdin-only), keep only the
+  // credential-free share in the model, and rewrite the file once.
+  function applyRawShares(rawList) {
+    var out = []
+    var dirty = false
+    for (var i = 0; i < rawList.length; i++) {
+      var split = Model.splitV1Share(rawList[i])
+      if (!split.share) continue
+      out.push(split.share)
+      if (split.hadPassword) {
+        dirty = true
+        if (split.share.user !== "") storeCredential(split.share, split.password)
       }
     }
-    shares = shares.concat([share])
+    applyShares(out)
+    if (dirty) persist()
+  }
+
+  function addShare(fields) {
+    var parts = Model.splitFormShare(fields)
+    if (!parts.share) return "Server and share are required"
+    // Reuse an existing id so editing the same target updates in place.
+    var next = null
+    for (var i = 0; i < shares.length; i++) {
+      if (shares[i].id === parts.share.id) {
+        next = shares.slice()
+        next[i] = parts.share
+        break
+      }
+    }
+    if (next === null) next = shares.concat([parts.share])
+    shares = next
+    // The keyring entry must exist by the time the next mount (manual or
+    // auto) runs, so seed it before persisting; persist then scheduleAutoMount.
+    if (parts.password !== "" && parts.share.user !== "")
+      storeCredential(parts.share, parts.password)
     persist()
     scheduleAutoMount()
     return ""
+  }
+
+  // Write the password into the session keyring under gvfs's lookup
+  // attributes. It reaches secret-tool over stdin only (stdinEnabled), never
+  // argv and never the share model.
+  function storeCredential(share, password) {
+    if (share.user === "" || password === "") return
+    credentialProc.user = share.user
+    credentialProc.server = share.server
+    credentialProc.domain = share.domain
+    credentialProc.label = "SMB " + share.server + "/" + share.share + " (" + share.user + ")"
+    credentialProc.secret = password
+    credentialProc.running = false
+    credentialProc.running = true
   }
 
   function removeShare(id) {
@@ -155,15 +207,16 @@ Item {
     opWatchdog.restart()
     mountProc.shareId = share.id
     mountProc.silent = silent === true
-    // Passwords cannot travel in the URI (gvfs neither decodes percent-
-    // encoding in userinfo nor tolerates raw special chars), so they are
-    // seeded into the session keyring under gvfs's exact lookup attributes
-    // (schema org.gnome.keyring.NetworkPassword + user/server[/domain]/
-    // protocol) and the mount uses a credential-free URI. The password
-    // reaches secret-tool over stdin only.
-    mountProc.password = (share.user !== "" && share.password !== "") ? share.password : ""
+    // The password is fetched from the session keyring inside the bash
+    // command (secret-tool lookup) — it never enters the QML process after
+    // addShare, is never on argv, and never travels in the URI. A stored
+    // password is (re)stored on mount to keep gvfs's expected attributes
+    // populated after keyring changes; the URI stays credential-free.
     mountProc.command = ["bash", "-c",
-      "IFS= read -r pw || true\n" +
+      "set -o noglob\n" +
+      "pw=$(secret-tool lookup \\\n" +
+      "  xdg:schema org.gnome.keyring.NetworkPassword \\\n" +
+      "  user \"$3\" server \"$4\" protocol smb${5:+ domain \"$5\"} 2>/dev/null) || pw=\"\"\n" +
       "if [ -n \"$pw\" ]; then\n" +
       "  printf %s \"$pw\" | secret-tool store --label \"$2\" \\\n" +
       "    xdg:schema org.gnome.keyring.NetworkPassword \\\n" +
@@ -243,7 +296,11 @@ Item {
     opTimedOut = ""
     opWatchdog.restart()
     lsProc.requestedDir = dir
-    lsProc.command = ["bash", "-c", "ls -1Ap -- \"$1/$2\"", "--", dir, ""]
+    // Bound the stream before QML ever sees it: a hostile share can emit an
+    // unbounded listing, and StdioCollector would otherwise buffer it all
+    // inside the shell process. head caps the payload at 128 KiB and closes
+    // the pipe, so ls dies on SIGPIPE instead of streaming forever.
+    lsProc.command = ["bash", "-c", "ls -1Ap -- \"$1/$2\" | head -c " + (128 * 1024), "--", dir, ""]
     lsProc.exec(lsProc.command)
   }
 
@@ -276,7 +333,10 @@ Item {
     watchChanges: true
     atomicWrites: true
     printErrors: false
-    onLoaded: root.applyShares(Model.parseSharesFile(text()))
+    // Raw JSON (not Model.parseSharesFile) so v1-persisted passwords are
+    // visible exactly once: migrated to the keyring, then the file is
+    // rewritten credential-free by persist().
+    onLoaded: root.reloadSharesFromText(text())
     onLoadFailed: root.applyShares([])
   }
 
@@ -287,17 +347,63 @@ Item {
     onTriggered: configFile.reload()
   }
 
-  // Keep the config owner-only; FileView writes with default umask.
+  // Write the shares file ourselves: `umask 077` + mktemp inside the config
+  // dir gives the file 0600 from birth, an explicit -L/-f test refuses to
+  // follow a planted symlink at the target path, and rename keeps the swap
+  // atomic. No delayed pathname chmod remains to be raced. The payload
+  // travels over stdin as lines terminated by a sentinel marker — the same
+  // line-based stdin pattern the stock shell plugins use.
   Process {
-    id: chmodProc
-    command: ["chmod", "600", root.configPath]
+    id: persistProc
+    property string text: ""
+    stdinEnabled: true
+    command: ["bash", "-c",
+      "set -o noglob; umask 077\n" +
+      "cfg=\"$1\"; dir=\"$2\"\n" +
+      "mkdir -p \"$dir\"\n" +
+      "if [ -L \"$cfg\" ] || { [ -e \"$cfg\" ] && [ ! -f \"$cfg\" ]; }; then\n" +
+      "  echo 'refusing unsafe config path' >&2; exit 1\n" +
+      "fi\n" +
+      "tmpdir=$(mktemp -d \"$dir/.write.XXXXXX\") || exit 1\n" +
+      "trap 'rm -rf -- \"$tmpdir\"' EXIT\n" +
+      "while IFS= read -r line; do\n" +
+      "  [ \"$line\" = '__OMARCHY_SMB_EOF__' ] && break\n" +
+      "  printf '%s\\n' \"$line\" >> \"$tmpdir/out\" || exit 1\n" +
+      "done\n" +
+      "mv -f -- \"$tmpdir/out\" \"$cfg\"\n" +
+      "rm -rf -- \"$tmpdir\"\n" +
+      "trap - EXIT", "--",
+      root.configPath, root.configDir]
+    // Sentinel-terminated lines; the JSON payload cannot contain a bare
+    // sentinel line of its own.
+    onStarted: { write(text + "__OMARCHY_SMB_EOF__\n"); text = "" }
   }
 
-  Timer {
-    id: chmodTimer
-    interval: 250
-    repeat: false
-    onTriggered: chmodProc.running = true
+  // Seed the password for one share into the session keyring. secret-tool
+  // reads the value from stdin; the argument list carries only the public
+  // attributes gvfs looks up by.
+  Process {
+    id: credentialProc
+    property string user: ""
+    property string server: ""
+    property string domain: ""
+    property string label: ""
+    property string secret: ""
+    stdinEnabled: true
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (text.trim() !== "") console.warn("smb: keyring store failed:", Model.elideError(text))
+    }
+    command: ["bash", "-c",
+      "set -o noglob\n" +
+      "[ -n \"$2\" ] || { read -r _ || true; exit 0; }\n" +
+      "IFS= read -r pw || true\n" +
+      "[ -n \"$pw\" ] || exit 0\n" +
+      "printf %s \"$pw\" | secret-tool store --label \"$1\" \\\n" +
+      "  xdg:schema org.gnome.keyring.NetworkPassword \\\n" +
+      "  user \"$2\" server \"$3\" protocol smb${4:+ domain \"$4\"}", "--",
+      credentialProc.label, credentialProc.user, credentialProc.server, credentialProc.domain]
+    onStarted: { write(secret + "\n"); secret = "" }
   }
 
   Process {
@@ -324,12 +430,9 @@ Item {
     id: mountProc
     property string shareId: ""
     property bool silent: false
-    property string password: ""
-    stdinEnabled: true
     stdout: StdioCollector { id: mountStdout; waitForEnd: true }
     stderr: StdioCollector { id: mountStderr; waitForEnd: true }
     command: []
-    onStarted: { write(password + "\n"); password = "" }
     onExited: function(exitCode) {
       if (shareId !== "" && ("mount:" + shareId) === root.opTimedOut) return
       opWatchdog.stop()

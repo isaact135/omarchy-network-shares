@@ -399,6 +399,9 @@ Panel {
             visible: root.addForm && root.formError !== ""
             width: parent.width
             text: root.formError
+            // formError is built from user input; AutoText would interpret
+            // anything that looks like markup.
+            textFormat: Text.PlainText
             color: root.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -409,6 +412,9 @@ Panel {
             visible: !root.addForm && (service.actionStatus !== "" || service.lastError !== "")
             width: parent.width
             text: service.actionStatus !== "" ? service.actionStatus : service.lastError
+            // Errors pass through remote stderr; AutoText would treat any
+            // markup-looking text as rich text and could load resources.
+            textFormat: Text.PlainText
             color: service.lastError !== "" && service.actionStatus === "" ? root.urgent : root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -472,6 +478,8 @@ Panel {
                 Text {
                   Layout.fillWidth: true
                   text: Model.displayPath(service.browsePath)
+                  // Browse paths are assembled from remote directory names.
+                  textFormat: Text.PlainText
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -510,6 +518,8 @@ Panel {
                 visible: !service.browseLoading && service.browseError !== ""
                 width: parent.width
                 text: service.browseError
+                // Remote stderr passes through here.
+                textFormat: Text.PlainText
                 color: root.urgent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -827,6 +837,7 @@ Panel {
         Text {
           Layout.fillWidth: true
           text: entryRoot.modelData.label
+          textFormat: Text.PlainText
           color: root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
@@ -837,6 +848,8 @@ Panel {
         Text {
           Layout.fillWidth: true
           text: Model.shareSubtitle(entryRoot.modelData) + (entryRoot.modelData.autoMount ? "  · auto" : "")
+          // Subtitle embeds the server and share names (config).
+          textFormat: Text.PlainText
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
@@ -932,6 +945,8 @@ Panel {
       Text {
         Layout.fillWidth: true
         text: fileRow.modelData.name
+        // Remote-controlled filename; never treated as markup.
+        textFormat: Text.PlainText
         color: root.foreground
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall

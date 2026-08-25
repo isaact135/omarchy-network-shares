@@ -15,9 +15,29 @@ function normalizeShare(raw) {
     share: share,
     domain: String(raw.domain || "").trim(),
     user: String(raw.user || "").trim(),
-    password: String(raw.password || ""),
+    // Never retained: credentials live only in the session keyring.
     autoMount: raw.autoMount === true
   }
+}
+
+// Parse a share as the UI form supplies it (may carry a plaintext password),
+// then split it into the persistable share definition plus the credential.
+// Only the credential-less half is ever written to shares.json.
+function splitFormShare(raw) {
+  var share = normalizeShare(raw)
+  if (!share) return { share: null, password: "" }
+  return { share: share, password: String(raw.password || "") }
+}
+
+// v1 config used to persist "password" alongside the share. normalizeShare
+// drops it from the returned object; stripV1Password carries it out of band
+// so the loader can migrate it into the keyring and rewrite the file, while
+// the persisted model stays credential-free.
+function splitV1Share(raw) {
+  if (!raw || typeof raw !== "object") return { share: null, password: "", hadPassword: false }
+  var had = raw.password !== undefined && raw.password !== null && String(raw.password) !== ""
+  var share = normalizeShare(raw)
+  return { share: share, password: had ? String(raw.password) : "", hadPassword: had }
 }
 
 function parseSharesFile(raw) {
@@ -126,14 +146,21 @@ function isMounted(entries, share) {
 
 // --------------------------------------------------------------- browsing
 
+// Caps applied to remote-controlled listings before they reach QML: the
+// stream is also byte-bounded in Service.qml, these bounds defend the model
+// itself against unbounded memory growth from a hostile share.
+var MAX_LIST_ENTRIES = 5000
+var MAX_NAME_LENGTH = 256
+
 // `ls -1Ap` output: names one per line, directories carry a trailing "/".
 function parseListing(raw) {
   var lines = String(raw || "").split("\n")
   var dirs = []
   var files = []
-  for (var i = 0; i < lines.length; i++) {
+  for (var i = 0; i < lines.length && dirs.length + files.length < MAX_LIST_ENTRIES; i++) {
     var name = lines[i]
     if (name === "") continue
+    if (name.length > MAX_NAME_LENGTH) name = name.substring(0, MAX_NAME_LENGTH - 1) + "…"
     if (name.slice(-1) === "/") dirs.push({ name: name.slice(0, -1), isDir: true })
     else files.push({ name: name, isDir: false })
   }
@@ -200,6 +227,8 @@ function elideError(text, max) {
 if (typeof module !== "undefined" && typeof module.exports !== "undefined") {
   module.exports = {
     normalizeShare: normalizeShare,
+    splitFormShare: splitFormShare,
+    splitV1Share: splitV1Share,
     parseSharesFile: parseSharesFile,
     slug: slug,
     shareSubtitle: shareSubtitle,

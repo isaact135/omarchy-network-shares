@@ -21,12 +21,12 @@ manage SMB/CIFS network shares directly from the bar.
 ## Installation
 
 ```bash
-omarchy plugin add https://github.com/isaac/omarchy-network-shares.git --enable
+omarchy plugin add https://github.com/isaact135/omarchy-network-shares.git --enable
 ```
 
 Or install by hand: clone this repo into
-`~/.config/omarchy/plugins/isaac.network-shares/`, run
-`omarchy-shell shell rescanPlugins`, then `omarchy plugin enable isaac.network-shares`.
+`~/.config/omarchy/plugins/isaact135.network-shares/`, run
+`omarchy-shell shell rescanPlugins`, then `omarchy plugin enable isaact135.network-shares`.
 
 ## Requirements
 
@@ -44,7 +44,7 @@ omarchy pkg add gvfs-smb libsecret
 ## Configuration
 
 The widget exposes two settings (Setup → Widgets, or
-`omarchy bar set isaac.network-shares <key> <value>`):
+`omarchy bar set isaact135.network-shares <key> <value>`):
 
 | Key                 | Default | Description                                  |
 |---------------------|---------|----------------------------------------------|
@@ -57,14 +57,14 @@ not in that file.
 
 ## IPC
 
-The plugin registers the `isaac.network-shares` shell IPC target:
+The plugin registers the `isaact135.network-shares` shell IPC target:
 
 ```bash
-omarchy-shell isaac.network-shares toggle          # open/close the panel
-omarchy-shell isaac.network-shares list            # JSON array of shares + mount state
-omarchy-shell isaac.network-shares mount <id>      # mount a share
-omarchy-shell isaac.network-shares unmount <id>    # unmount a share
-omarchy-shell isaac.network-shares refresh         # re-poll mount state
+omarchy-shell isaact135.network-shares toggle          # open/close the panel
+omarchy-shell isaact135.network-shares list            # JSON array of shares + mount state
+omarchy-shell isaact135.network-shares mount <id>      # mount a share
+omarchy-shell isaact135.network-shares unmount <id>    # unmount a share
+omarchy-shell isaact135.network-shares refresh         # re-poll mount state
 ```
 
 ## License

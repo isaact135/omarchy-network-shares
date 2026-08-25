@@ -9,8 +9,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "isaac.network-shares"
-  ipcTarget: "isaac.network-shares"
+  moduleName: "isaact135.network-shares"
+  ipcTarget: "isaact135.network-shares"
   // This panel owns its single IpcHandler so it can expose mount/unmount/list
   // beyond the base open/close/toggle routes.
   manageIpc: false

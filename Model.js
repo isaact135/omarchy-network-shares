@@ -1,0 +1,219 @@
+// Pure helpers for the SMB Shares plugin. No state, no imports — keep every
+// function Node-testable so the parsing rules can be verified outside QML.
+
+// ------------------------------------------------------------- share config
+
+function normalizeShare(raw) {
+  if (!raw || typeof raw !== "object") return null
+  var server = String(raw.server || "").trim()
+  var share = String(raw.share || "").trim()
+  if (server === "" || share === "") return null
+  return {
+    id: String(raw.id || "").trim() || slug(server + "-" + share),
+    label: String(raw.label || "").trim() || share,
+    server: server,
+    share: share,
+    domain: String(raw.domain || "").trim(),
+    user: String(raw.user || "").trim(),
+    password: String(raw.password || ""),
+    autoMount: raw.autoMount === true
+  }
+}
+
+function parseSharesFile(raw) {
+  var text = String(raw || "").trim()
+  if (text === "") return []
+  var parsed
+  try { parsed = JSON.parse(text) } catch (e) { return [] }
+  var list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.shares) ? parsed.shares : [])
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var share = normalizeShare(list[i])
+    if (share) out.push(share)
+  }
+  return out
+}
+
+function slug(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48) || "share"
+}
+
+function shareSubtitle(share) {
+  if (!share) return ""
+  var auth = ""
+  if (share.domain) auth = share.domain + ";"
+  if (share.user) auth += share.user + "@"
+  return "//" + auth + share.server + "/" + share.share
+}
+
+// smb URI as gvfs addresses it. Credentials never go in the URI — passwords
+// live in the session keyring under gvfs's lookup attributes (see Service).
+// Only the share segment is percent-encoded; userinfo stays raw because gvfs
+// treats it literally.
+function buildSmbUri(server, share, domain, user) {
+  var auth = ""
+  if (domain) auth = String(domain) + ";"
+  if (user) auth += String(user)
+  return "smb://" + (auth ? auth + "@" : "") + String(server) + "/" + encodeURIComponent(String(share))
+}
+
+// ---------------------------------------------------------- gvfs mount state
+
+// gvfs fuse entries look like:
+//   smb-share:server=NAS,share=media
+//   smb-share:server=nas,share=media,domain=WORKGROUP,user=bob
+// Token order varies, so parse generic key=value pairs.
+function parseGvfsEntry(name) {
+  var text = String(name || "").trim()
+  if (text.indexOf("smb-share:") !== 0) return null
+  var parts = text.substr("smb-share:".length).split(",")
+  var entry = { dir: text, server: "", share: "", domain: "", user: "" }
+  for (var i = 0; i < parts.length; i++) {
+    var eq = parts[i].indexOf("=")
+    if (eq < 0) continue
+    var key = parts[i].substr(0, eq)
+    // Only the credential tokens gvfs is known to emit; anything unexpected
+    // is not part of the mount identity and must not leak into the model.
+    if (key !== "server" && key !== "share" && key !== "domain" && key !== "user") continue
+    entry[key] = parts[i].substr(eq + 1)
+  }
+  if (entry.server === "" || entry.share === "") return null
+  return entry
+}
+
+function parseGvfsListing(raw) {
+  var lines = String(raw || "").split("\n")
+  var out = []
+  for (var i = 0; i < lines.length; i++) {
+    var entry = parseGvfsEntry(lines[i])
+    if (entry) out.push(entry)
+  }
+  return out
+}
+
+function sameToken(a, b) {
+  return String(a || "").toLowerCase() === String(b || "").toLowerCase()
+}
+
+// One mount per server+share is all gvfs keeps, but the same target mounted
+// under different credentials still appears as distinct fuse names. When the
+// config pins a user, prefer the entry whose user matches so fusePathFor
+// lands on the exact mount; otherwise any entry for the target counts.
+function entryMatches(entry, share) {
+  if (!entry || !share) return false
+  return sameToken(entry.server, share.server) && sameToken(entry.share, share.share)
+}
+
+function mountedEntryFor(entries, share) {
+  var list = Array.isArray(entries) ? entries : []
+  var fallback = null
+  for (var i = 0; i < list.length; i++) {
+    var entry = list[i]
+    if (!entryMatches(entry, share)) continue
+    if (share.user !== "" && sameToken(entry.user, share.user)) return entry
+    if (fallback === null) fallback = entry
+  }
+  return fallback
+}
+
+function isMounted(entries, share) {
+  return mountedEntryFor(entries, share) !== null
+}
+
+// --------------------------------------------------------------- browsing
+
+// `ls -1Ap` output: names one per line, directories carry a trailing "/".
+function parseListing(raw) {
+  var lines = String(raw || "").split("\n")
+  var dirs = []
+  var files = []
+  for (var i = 0; i < lines.length; i++) {
+    var name = lines[i]
+    if (name === "") continue
+    if (name.slice(-1) === "/") dirs.push({ name: name.slice(0, -1), isDir: true })
+    else files.push({ name: name, isDir: false })
+  }
+  var byName = function(a, b) {
+    return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : (a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0)
+  }
+  dirs.sort(byName)
+  files.sort(byName)
+  return dirs.concat(files)
+}
+
+function joinRelative(base, name) {
+  var prefix = String(base || "")
+  if (prefix !== "" && prefix.slice(-1) !== "/") prefix += "/"
+  return prefix + String(name || "")
+}
+
+function parentPath(path) {
+  var text = String(path || "")
+  if (text === "") return ""
+  var idx = text.replace(/\/+$/, "").lastIndexOf("/")
+  return idx < 0 ? "" : text.substr(0, idx)
+}
+
+function displayPath(path) {
+  var text = String(path || "")
+  return text === "" ? "/" : "/" + text
+}
+
+var GLYPHS = [
+  { exts: ["jpg", "jpeg", "png", "gif", "webp", "avif", "heic", "svg", "bmp", "tif", "tiff"], glyph: "\uF03E" },
+  { exts: ["mp4", "mov", "mkv", "webm", "avi", "m4v", "mpg", "mpeg", "wmv"], glyph: "\uF038" },
+  { exts: ["mp3", "flac", "ogg", "wav", "m4a", "aac", "opus", "wma"], glyph: "\uF001" },
+  { exts: ["zip", "tar", "gz", "xz", "zst", "bz2", "7z", "rar"], glyph: "\uF1C6" },
+  { exts: ["pdf"], glyph: "\uF1C1" },
+  { exts: ["doc", "docx", "odt", "rtf", "pages"], glyph: "\uF1C2" },
+  { exts: ["xls", "xlsx", "ods", "csv", "numbers"], glyph: "\uF1C3" },
+  { exts: ["ppt", "pptx", "odp", "key"], glyph: "\uF1C4" },
+  { exts: ["txt", "md", "log", "conf", "ini", "toml", "yaml", "yml"], glyph: "\uF15C" },
+  { exts: ["iso", "img"], glyph: "\uF8C8" },
+  { exts: ["js", "py", "sh", "qml", "json", "c", "h", "cpp", "rs", "go", "ts"], glyph: "\uE796" }
+]
+
+function fileGlyph(name) {
+  var base = String(name || "").toLowerCase()
+  var dot = base.lastIndexOf(".")
+  if (dot < 0) return "\uF016"
+  var ext = base.substr(dot + 1)
+  for (var i = 0; i < GLYPHS.length; i++) {
+    if (GLYPHS[i].exts.indexOf(ext) >= 0) return GLYPHS[i].glyph
+  }
+  return "\uF016"
+}
+
+// ------------------------------------------------------------------ errors
+
+function elideError(text, max) {
+  var value = String(text || "").replace(/\s+/g, " ").trim()
+  var limit = max || 160
+  return value.length > limit ? value.substring(0, limit - 1) + "…" : value
+}
+
+// Node-only test harness hook; QML's JS engine has no `module`.
+if (typeof module !== "undefined" && typeof module.exports !== "undefined") {
+  module.exports = {
+    normalizeShare: normalizeShare,
+    parseSharesFile: parseSharesFile,
+    slug: slug,
+    shareSubtitle: shareSubtitle,
+    buildSmbUri: buildSmbUri,
+    parseGvfsEntry: parseGvfsEntry,
+    parseGvfsListing: parseGvfsListing,
+    entryMatches: entryMatches,
+    mountedEntryFor: mountedEntryFor,
+    isMounted: isMounted,
+    parseListing: parseListing,
+    joinRelative: joinRelative,
+    parentPath: parentPath,
+    displayPath: displayPath,
+    fileGlyph: fileGlyph,
+    elideError: elideError
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "id": "isaac.network-shares",
+  "name": "Network Shares",
+  "version": "1.0.0",
+  "author": "isaac",
+  "license": "MIT",
+  "description": "Mount, browse, and manage SMB/CIFS network shares from the bar",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Network Shares",
+    "description": "Mount and browse SMB network shares via gvfs",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 5,
+      "autoRetrySec": 60
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval while open (seconds)",
+        "min": 2,
+        "max": 120,
+        "step": 1,
+        "defaultValue": 5
+      },
+      {
+        "key": "autoRetrySec",
+        "type": "integer",
+        "label": "Auto-mount retry interval (seconds)",
+        "min": 15,
+        "max": 3600,
+        "step": 15,
+        "defaultValue": 60
+      }
+    ]
+  }
+}

@@ -30,16 +30,8 @@ Or install by hand: clone this repo into
 
 ## Requirements
 
-- `gvfs` / `gvfs-smb` — provides `gio mount` for SMB URIs.
-- `libsecret` — provides `secret-tool` for credential storage.
-- A file manager for "open in file manager" (`nautilus` via `uwsm-app`, or any
-  handler via `xdg-open`).
-
-On Arch / Omarchy:
-
-```bash
-omarchy pkg add gvfs-smb libsecret
-```
+All dependencies (`gvfs-smb`, `libsecret`, `nautilus`) ship with Omarchy by
+default — no extra packages to install.
 
 ## Configuration
 

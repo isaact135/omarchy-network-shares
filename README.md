@@ -5,6 +5,8 @@ manage SMB/CIFS network shares directly from the bar.
 
 ![kind: bar-widget](https://img.shields.io/badge/kind-bar--widget-blue)
 
+![The share panel with one mounted share](assets/screenshot.png)
+
 ## Features
 
 - Bar widget showing the number of currently-mounted shares.

@@ -534,13 +534,25 @@ Item {
     onTriggered: root.refreshMounted()
   }
 
+  // Where the next scan starts. Without it every scan restarts at index 0, so a
+  // share that can never mount is picked on every tick and no share after it is
+  // ever attempted.
+  property int autoMountCursor: 0
+
   function runAutoMountScan() {
     if (root.busyKey !== "") return
-    for (var i = 0; i < root.shares.length; i++) {
+    var n = root.shares.length
+    if (n === 0) return
+    // Still one attempt per scan - busyKey serializes the rest, which is what
+    // the break was for - but resuming where the last one left off so the slot
+    // rotates instead of sticking.
+    for (var k = 0; k < n; k++) {
+      var i = (root.autoMountCursor + k) % n
       var share = root.shares[i]
       if (share.autoMount && !root.isShareMounted(share)) {
+        root.autoMountCursor = (i + 1) % n
         root.mount(share, true)
-        break  // one attempt per scan; busyKey serializes the rest
+        return
       }
     }
   }

@@ -300,7 +300,17 @@ Item {
     // unbounded listing, and StdioCollector would otherwise buffer it all
     // inside the shell process. head caps the payload at 128 KiB and closes
     // the pipe, so ls dies on SIGPIPE instead of streaming forever.
-    lsProc.command = ["bash", "-c", "ls -1Ap -- \"$1/$2\" | head -c " + (128 * 1024), "--", dir, ""]
+    // Report ls's status, not the pipeline's. A pipeline exits with its last
+    // command's status, and head succeeds whether or not ls did, so a failed
+    // listing arrived as exitCode 0 with empty stdout - indistinguishable from
+    // an empty directory, with the real message stranded in stderr. 141 is ls
+    // being SIGPIPEd by head closing at the cap above, which is the truncation
+    // working as designed rather than a failure.
+    lsProc.command = ["bash", "-c",
+      "ls -1Ap -- \"$1/$2\" | head -c " + (128 * 1024) + "\n" +
+      "st=${PIPESTATUS[0]}\n" +
+      "[ \"$st\" -eq 141 ] && st=0\n" +
+      "exit \"$st\"", "--", dir, ""]
     lsProc.exec(lsProc.command)
   }
 

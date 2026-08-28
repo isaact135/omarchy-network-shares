@@ -594,6 +594,12 @@ Item {
         root.browseLoading = false
         root.browseError = "Operation timed out"
       }
+      // Clear the in-progress message too. The status line renders actionStatus
+      // in preference to lastError, so leaving "Mounting X…" set means the
+      // timeout is never seen: the spinner stops and the panel sits on a stale
+      // message indefinitely, because actionStatusTimer is only started by the
+      // paths that actually complete.
+      root.actionStatus = ""
       root.lastError = "Operation timed out"
       // Kill whichever proc is wedged so a dead `gio`/`ls` does not linger
       // holding its pipe. Late onExited is dropped via opTimedOut.

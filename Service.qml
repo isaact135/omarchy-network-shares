@@ -300,7 +300,17 @@ Item {
     // unbounded listing, and StdioCollector would otherwise buffer it all
     // inside the shell process. head caps the payload at 128 KiB and closes
     // the pipe, so ls dies on SIGPIPE instead of streaming forever.
-    lsProc.command = ["bash", "-c", "ls -1Ap -- \"$1/$2\" | head -c " + (128 * 1024), "--", dir, ""]
+    // Report ls's status, not the pipeline's. A pipeline exits with its last
+    // command's status, and head succeeds whether or not ls did, so a failed
+    // listing arrived as exitCode 0 with empty stdout - indistinguishable from
+    // an empty directory, with the real message stranded in stderr. 141 is ls
+    // being SIGPIPEd by head closing at the cap above, which is the truncation
+    // working as designed rather than a failure.
+    lsProc.command = ["bash", "-c",
+      "ls -1Ap -- \"$1/$2\" | head -c " + (128 * 1024) + "\n" +
+      "st=${PIPESTATUS[0]}\n" +
+      "[ \"$st\" -eq 141 ] && st=0\n" +
+      "exit \"$st\"", "--", dir, ""]
     lsProc.exec(lsProc.command)
   }
 
@@ -534,13 +544,25 @@ Item {
     onTriggered: root.refreshMounted()
   }
 
+  // Where the next scan starts. Without it every scan restarts at index 0, so a
+  // share that can never mount is picked on every tick and no share after it is
+  // ever attempted.
+  property int autoMountCursor: 0
+
   function runAutoMountScan() {
     if (root.busyKey !== "") return
-    for (var i = 0; i < root.shares.length; i++) {
+    var n = root.shares.length
+    if (n === 0) return
+    // Still one attempt per scan - busyKey serializes the rest, which is what
+    // the break was for - but resuming where the last one left off so the slot
+    // rotates instead of sticking.
+    for (var k = 0; k < n; k++) {
+      var i = (root.autoMountCursor + k) % n
       var share = root.shares[i]
       if (share.autoMount && !root.isShareMounted(share)) {
+        root.autoMountCursor = (i + 1) % n
         root.mount(share, true)
-        break  // one attempt per scan; busyKey serializes the rest
+        return
       }
     }
   }
@@ -582,6 +604,12 @@ Item {
         root.browseLoading = false
         root.browseError = "Operation timed out"
       }
+      // Clear the in-progress message too. The status line renders actionStatus
+      // in preference to lastError, so leaving "Mounting X…" set means the
+      // timeout is never seen: the spinner stops and the panel sits on a stale
+      // message indefinitely, because actionStatusTimer is only started by the
+      // paths that actually complete.
+      root.actionStatus = ""
       root.lastError = "Operation timed out"
       // Kill whichever proc is wedged so a dead `gio`/`ls` does not linger
       // holding its pipe. Late onExited is dropped via opTimedOut.

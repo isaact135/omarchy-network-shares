@@ -1,9 +1,8 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import Quickshell
-import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -16,8 +15,8 @@ Panel {
   manageIpc: false
 
   // ------------------------------------------------------------ chrome
-  readonly property color foreground: barForeground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -268,7 +267,7 @@ Panel {
     onTriggered: service.refreshMounted()
   }
 
-  IpcHandler {
+  ShellIpc {
     target: root.ipcTarget
     function open(): void { root.open() }
     function close(): void { root.close() }
@@ -936,7 +935,8 @@ Panel {
 
       Text {
         text: fileRow.modelData.isDir ? "\uF07B" : Model.fileGlyph(fileRow.modelData.name)
-        color: fileRow.modelData.isDir ? Color.accent : root.foreground
+        textFormat: Text.PlainText
+        color: fileRow.modelData.isDir ? Commons.Color.accent : root.foreground
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall
         Layout.alignment: Qt.AlignVCenter
@@ -975,6 +975,7 @@ Panel {
     Text {
       visible: field.label !== ""
       text: field.label
+      textFormat: Text.PlainText
       color: root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
@@ -986,7 +987,7 @@ Panel {
       placeholderText: field.placeholder
       password: field.password
       foreground: root.foreground
-      accent: Color.accent
+      accent: Commons.Color.accent
       font.family: root.fontFamily
 
       Keys.onPressed: function(event) {
@@ -1006,18 +1007,19 @@ Panel {
   }
 
   component BusyGlyph: Text {
-    property color foreground: Color.foreground
+    property color foreground: Commons.Color.foreground
     property string fontFamily: Style.font.family
 
     text: "\uF1CE"
+    textFormat: Text.PlainText
     color: Qt.darker(foreground, 1.3)
     font.family: fontFamily
     font.pixelSize: Style.font.icon
 
     RotationAnimator on rotation {
-      running: root.opened
+      running: visible && root.opened && !Style.reduceMotion
       from: 0; to: 360
-      duration: 900
+      duration: Style.duration(900)
       loops: Animation.Infinite
     }
   }

@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "isaact135.network-shares",
   "name": "Network Shares",
-  "version": "1.0.0",
-  "author": "isaac",
+  "version": "1.0.1",
+  "author": "isaact135",
   "license": "MIT",
   "description": "Mount, browse, and manage SMB/CIFS network shares from the bar",
   "kinds": [

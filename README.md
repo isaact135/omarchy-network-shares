@@ -30,6 +30,20 @@ Or install by hand: clone this repo into
 `~/.config/omarchy/plugins/isaact135.network-shares/`, run
 `omarchy-shell shell rescanPlugins`, then `omarchy plugin enable isaact135.network-shares`.
 
+## Removal
+
+```bash
+omarchy plugin remove isaact135.network-shares
+```
+
+Or remove by hand: run `omarchy plugin disable isaact135.network-shares`,
+delete `~/.config/omarchy/plugins/isaact135.network-shares/`, and run
+`omarchy-shell shell rescanPlugins`.
+
+To also delete saved share definitions, remove `~/.config/omarchy/smb/shares.json`.
+Any stored SMB passwords can be cleared from your session keyring with
+`secret-tool clear xdg:schema org.gnome.keyring.NetworkPassword protocol smb server <server> user <user>`.
+
 ## Requirements
 
 All dependencies (`gvfs-smb`, `libsecret`, `xdg-utils`) ship with Omarchy by

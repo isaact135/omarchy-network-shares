@@ -309,7 +309,7 @@ Item {
     var base = fusePathFor(share)
     if (base === "") return
     var target = subPath ? base + "/" + subPath : base
-    Quickshell.execDetached(["uwsm-app", "--", "nautilus", target])
+    Quickshell.execDetached(["uwsm-app", "--", "folio", target])
   }
 
   function openFile(share, name) {

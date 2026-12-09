@@ -32,7 +32,7 @@ Or install by hand: clone this repo into
 
 ## Requirements
 
-All dependencies (`gvfs-smb`, `libsecret`, `nautilus`) ship with Omarchy by
+All dependencies (`gvfs-smb`, `libsecret`, `folio`) ship with Omarchy by
 default — no extra packages to install.
 
 ## Configuration

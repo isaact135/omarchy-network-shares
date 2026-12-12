@@ -160,8 +160,13 @@ function parseListing(raw) {
   for (var i = 0; i < lines.length && dirs.length + files.length < MAX_LIST_ENTRIES; i++) {
     var name = lines[i]
     if (name === "") continue
+    // Detect the trailing "/" from `ls -p` before capping length so a
+    // 255-char directory name (256 with "/") isn't stripped into a file.
+    var isDir = name.slice(-1) === "/"
+    if (isDir) name = name.slice(0, -1)
+    if (name === "") continue
     if (name.length > MAX_NAME_LENGTH) name = name.substring(0, MAX_NAME_LENGTH - 1) + "…"
-    if (name.slice(-1) === "/") dirs.push({ name: name.slice(0, -1), isDir: true })
+    if (isDir) dirs.push({ name: name, isDir: true })
     else files.push({ name: name, isDir: false })
   }
   var byName = function(a, b) {

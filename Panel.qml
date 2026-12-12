@@ -20,13 +20,27 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
+  Commons.Translations {
+    id: i18n
+    directory: Qt.resolvedUrl("i18n")
+  }
+
   Service {
     id: service
     settings: root.settings
+    isLeader: ipcHandler.enabled
+    strings: i18n
   }
+
+  // Items inside the panel's lazily built content, null until first open.
+  readonly property Item listFlick: panel.loadedContent ? panel.loadedContent.listFlick : null
+  readonly property Item shareColumn: panel.loadedContent ? panel.loadedContent.shareColumn : null
+  readonly property Item browseFlick: panel.loadedContent ? panel.loadedContent.browseFlick : null
+  readonly property Item entryColumn: panel.loadedContent ? panel.loadedContent.entryColumn : null
 
   // ------------------------------------------------------------ ui state
   property bool addForm: false
+  property string editingId: ""
   property string formError: ""
   property bool formAutoMount: false
   property string expandedId: ""
@@ -38,9 +52,8 @@ Panel {
   readonly property var shareList: service.shares
   readonly property var expandedShare: expandedId !== "" ? service.shareById(expandedId) : null
   readonly property bool browserVisible: !addForm && expandedShare !== null && service.isShareMounted(expandedShare)
-  readonly property bool formFieldFocused: labelField.inputFocused || serverField.inputFocused
-    || shareField.inputFocused || domainField.inputFocused
-    || userField.inputFocused || passwordField.inputFocused
+  readonly property bool browserHasEntries: browserVisible && service.browseEntries.length > 0
+  readonly property bool formFieldFocused: !!(panel.loadedContent && panel.loadedContent.formFieldFocused)
 
   function selectedShare() {
     if (shareList.length === 0) return null
@@ -53,8 +66,9 @@ Panel {
   }
 
   function ensureCursor() {
-    if (focusSection === "browser" && !browserVisible) focusSection = "shares"
+    if (focusSection === "browser" && !browserHasEntries) focusSection = "shares"
     if (focusSection !== "browser") entryIndex = -1
+    else if (entryIndex >= service.browseEntries.length) entryIndex = Math.max(0, service.browseEntries.length - 1)
     if (shareList.length === 0) {
       focusSection = "footer"
       shareIndex = 0
@@ -87,10 +101,10 @@ Panel {
     cursorActive = true
     ensureCursor()
     if (dy === 0) {
-      // Left from the browser climbs back to shares; right from the last
-      // share row enters the browser. (vim h/l arrive as dx too.)
+      // Left from the browser climbs back to shares; right from a share row
+      // enters the browser when entries are visible. (vim h/l arrive as dx too.)
       if (dx < 0 && focusSection === "browser") focusSection = "shares"
-      else if (dx > 0 && focusSection === "shares" && browserVisible) {
+      else if (dx > 0 && focusSection === "shares" && browserHasEntries) {
         focusSection = "browser"
         entryIndex = Math.max(entryIndex, 0)
         scrollEntryIntoView()
@@ -101,7 +115,7 @@ Panel {
     if (focusSection === "shares") {
       if (dy < 0 && shareIndex === 0) { setFooterCursor(); return }
       if (dy > 0 && shareIndex >= shareList.length - 1) {
-        if (browserVisible) { focusSection = "browser"; entryIndex = 0; scrollEntryIntoView() }
+        if (browserHasEntries) { focusSection = "browser"; entryIndex = 0; scrollEntryIntoView() }
         else setFooterCursor()
         return
       }
@@ -112,6 +126,7 @@ Panel {
 
     if (focusSection === "browser") {
       if (dy < 0 && entryIndex <= 0) { focusSection = "shares"; return }
+      if (dy > 0 && entryIndex >= service.browseEntries.length - 1) { setFooterCursor(); return }
       entryIndex = Math.max(0, Math.min(service.browseEntries.length - 1, entryIndex + dy))
       scrollEntryIntoView()
       return
@@ -119,8 +134,12 @@ Panel {
 
     // footer
     if (dy < 0) {
-      if (browserVisible) { focusSection = "browser"; entryIndex = service.browseEntries.length - 1; scrollEntryIntoView() }
-      else if (shareList.length > 0) { focusSection = "shares"; shareIndex = shareList.length - 1 }
+      if (browserHasEntries) { focusSection = "browser"; entryIndex = service.browseEntries.length - 1; scrollEntryIntoView() }
+      else if (shareList.length > 0) { focusSection = "shares"; shareIndex = shareList.length - 1; scrollShareIntoView() }
+    } else if (dy > 0 && shareList.length > 0) {
+      focusSection = "shares"
+      shareIndex = 0
+      scrollShareIntoView()
     }
   }
 
@@ -165,40 +184,75 @@ Panel {
     }
   }
 
-  function openAddForm() {
-    addForm = true
-    formError = ""
-    labelField.reset("")
-    serverField.reset("")
-    shareField.reset("")
-    domainField.reset("")
-    userField.reset("")
-    passwordField.reset("")
-    formAutoMount = false
-    Qt.callLater(function() { labelField.focusInput() })
+  function clearFormFields() {
+    var content = panel.loadedContent
+    if (!content) return
+    content.labelField.reset("")
+    content.serverField.reset("")
+    content.shareField.reset("")
+    content.domainField.reset("")
+    content.userField.reset("")
+    content.passwordField.reset("")
   }
 
-  function cancelAddForm() {
-    addForm = false
+  function openAddForm() {
+    var content = panel.ensureContent()
+    editingId = ""
+    addForm = true
     formError = ""
-    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    clearFormFields()
+    formAutoMount = false
+    if (content) Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.labelField.focusInput() })
+  }
+
+  function openEditForm(share) {
+    if (!share) return
+    var content = panel.ensureContent()
+    editingId = share.id
+    addForm = true
+    formError = ""
+    if (content) {
+      content.labelField.reset(share.label || "")
+      content.serverField.reset(share.server || "")
+      content.shareField.reset(share.share || "")
+      content.domainField.reset(share.domain || "")
+      content.userField.reset(share.user || "")
+      content.passwordField.reset("")
+      Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.labelField.focusInput() })
+    }
+    formAutoMount = share.autoMount === true
+  }
+
+  function cancelAddForm(restoreFocus) {
+    addForm = false
+    editingId = ""
+    formError = ""
+    formAutoMount = false
+    // Always wipe form inputs on cancel/close so a typed password does not
+    // linger in memory.
+    clearFormFields()
+    if (restoreFocus !== false) {
+      Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+    }
   }
 
   function saveForm() {
+    var content = panel.loadedContent
+    if (!content) return
     var err = service.addShare({
-      label: labelField.text,
-      server: serverField.text,
-      share: shareField.text,
-      domain: domainField.text,
-      user: userField.text,
-      password: passwordField.text,
+      label: content.labelField.text,
+      server: content.serverField.text,
+      share: content.shareField.text,
+      domain: content.domainField.text,
+      user: content.userField.text,
+      password: content.passwordField.text,
       autoMount: root.formAutoMount
-    })
+    }, root.editingId)
     if (err !== "") {
       formError = err
       return
     }
-    cancelAddForm()
+    cancelAddForm(true)
   }
 
   function unmountSelected() {
@@ -214,7 +268,7 @@ Panel {
   function scrollItemIntoView(item, flick) {
     if (!item || !flick) return
     Qt.callLater(function() {
-      if (!item) return
+      if (!item || !flick) return
       var margin = Style.space(6)
       var point = item.mapToItem(flick.contentItem, 0, 0)
       var top = point.y
@@ -245,7 +299,11 @@ Panel {
     service.refreshMounted()
     ensureCursor()
     if (listFlick) listFlick.contentY = 0
-    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+  } else if (addForm) {
+    // Discard any abandoned draft (including a typed password) on close so
+    // reopening always lands on the share list.
+    cancelAddForm(false)
   }
 
   Connections {
@@ -268,6 +326,7 @@ Panel {
   }
 
   ShellIpc {
+    id: ipcHandler
     target: root.ipcTarget
     function open(): void { root.open() }
     function close(): void { root.close() }
@@ -303,6 +362,7 @@ Panel {
     bar: root.bar
     iconComponent: Component {
       Text {
+        textFormat: Text.PlainText
         text: "\uF233"  // server rack
         color: service.mountedCount > 0 ? root.barForeground : Qt.darker(root.barForeground, 1.55)
         font.family: root.fontFamily
@@ -322,30 +382,51 @@ Panel {
     owner: root
     bar: root.bar
     open: root.opened
-    focusTarget: keyCatcher
+    focusTarget: panel.loadedContent
     contentWidth: panel.fittedContentWidth(Style.space(420))
-    contentHeight: panel.fittedContentHeight(mainColumn.implicitHeight, Style.space(640))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(640))
 
-    PanelKeyCatcher {
+    content: PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      implicitHeight: mainColumn.implicitHeight
       // While a form field owns focus it gets every key; the catcher stands down.
-      blocked: root.formFieldFocused
+      blocked: formFieldFocused
 
-      onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
-      onActivateRequested: if (root.cursorActive) root.activateCursor()
+      property alias listFlick: listFlick
+      property alias shareColumn: shareColumn
+      property alias browseFlick: browseFlick
+      property alias entryColumn: entryColumn
+      property alias labelField: labelField
+      property alias serverField: serverField
+      property alias shareField: shareField
+      property alias domainField: domainField
+      property alias userField: userField
+      property alias passwordField: passwordField
+      readonly property bool formFieldFocused: labelField.inputFocused || serverField.inputFocused
+        || shareField.inputFocused || domainField.inputFocused
+        || userField.inputFocused || passwordField.inputFocused
+
+      onMoveRequested: function(dx, dy) { if (!root.addForm) root.moveCursor(dx, dy) }
+      onActivateRequested: if (!root.addForm && root.cursorActive) root.activateCursor()
       onCloseRequested: {
-        if (root.addForm) root.cancelAddForm()
+        if (root.addForm) root.cancelAddForm(true)
         else if (root.expandedId !== "") root.collapseBrowser()
         else root.close()
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
+        if (root.addForm) return
         if (t === "r" || t === "R") {
           service.refreshMounted()
           if (root.browserVisible) service.listBrowseDir()
         } else if (t === "n" || t === "N") {
-          if (!root.addForm) root.openAddForm()
+          root.openAddForm()
+        } else if (t === "e" || t === "E") {
+          if (root.focusSection === "shares") {
+            var editTarget = root.selectedShare()
+            if (editTarget) root.openEditForm(editTarget)
+          }
         } else if (t === "m" || t === "M") {
           if (root.focusSection === "shares") {
             var share = root.selectedShare()
@@ -377,15 +458,18 @@ Panel {
           // ------------------------------------------------ hero
           PanelHero {
             width: parent.width
-            title: "SMB Shares"
-            meta: service.busy ? "Working…"
-              : (service.shares.length === 0 ? "No shares configured"
-                : service.mountedCount + " of " + service.shares.length + " mounted")
+            title: i18n.t("hero.title")
+            meta: service.busy ? i18n.t("hero.working")
+              : (service.shares.length === 0 ? i18n.t("hero.noShares")
+                : i18n.tn("hero.mountedCount", service.shares.length)
+                    .arg(Commons.I18n.formatNumber(service.mountedCount))
+                    .arg(Commons.I18n.formatNumber(service.shares.length)))
             foreground: root.foreground
             fontFamily: root.fontFamily
             iconOpacity: service.mountedCount > 0 ? 1.0 : 0.5
             iconComponent: Component {
               Text {
+                textFormat: Text.PlainText
                 text: "\uF233"
                 color: root.foreground
                 font.family: root.fontFamily
@@ -435,7 +519,7 @@ Panel {
 
             PanelSectionHeader {
               visible: service.shares.length > 0
-              text: "SHARES"
+              text: i18n.t("section.shares")
               foreground: root.foreground
               fontFamily: root.fontFamily
             }
@@ -466,7 +550,7 @@ Panel {
 
                 PanelActionButton {
                   iconText: "\uF148"
-                  tooltipText: "Up one level"
+                  tooltipText: i18n.t("browser.up")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   enabled: service.browsePath !== ""
@@ -487,7 +571,7 @@ Panel {
 
                 PanelActionButton {
                   iconText: "\uF021"
-                  tooltipText: "Refresh listing"
+                  tooltipText: i18n.t("browser.refresh")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   Layout.alignment: Qt.AlignVCenter
@@ -496,7 +580,7 @@ Panel {
 
                 PanelActionButton {
                   iconText: "\uF07B"
-                  tooltipText: "Open here in Files"
+                  tooltipText: i18n.t("browser.openHere")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   Layout.alignment: Qt.AlignVCenter
@@ -507,7 +591,8 @@ Panel {
               Text {
                 visible: service.browseLoading
                 width: parent.width
-                text: "Loading…"
+                textFormat: Text.PlainText
+                text: i18n.t("browser.loading")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -528,7 +613,8 @@ Panel {
               Text {
                 visible: !service.browseLoading && service.browseError === "" && service.browseEntries.length === 0
                 width: parent.width
-                text: "Empty directory"
+                textFormat: Text.PlainText
+                text: i18n.t("browser.empty")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -565,7 +651,8 @@ Panel {
             Text {
               visible: service.shares.length === 0
               width: parent.width
-              text: "Add a share to get started.\nPress N or click below."
+              textFormat: Text.PlainText
+              text: i18n.t("empty.prompt")
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
@@ -598,6 +685,7 @@ Panel {
                 spacing: Style.space(8)
 
                 Text {
+                  textFormat: Text.PlainText
                   text: "\uF0FE"
                   color: root.foreground
                   font.family: root.fontFamily
@@ -606,7 +694,8 @@ Panel {
 
                 Text {
                   Layout.fillWidth: true
-                  text: "Add Share"
+                  textFormat: Text.PlainText
+                  text: i18n.t("action.addShare")
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
@@ -614,6 +703,7 @@ Panel {
                 }
 
                 Text {
+                  textFormat: Text.PlainText
                   text: "N"
                   color: root.dim
                   font.family: root.fontFamily
@@ -623,22 +713,23 @@ Panel {
             }
           }
 
-          // ------------------------------------------------ add form
+          // ------------------------------------------------ add / edit form
           Column {
             visible: root.addForm
             width: parent.width
             spacing: Style.space(8)
 
             PanelSectionHeader {
-              text: "NEW SHARE"
+              text: root.editingId !== "" ? i18n.t("section.editShare") : i18n.t("section.newShare")
               foreground: root.foreground
               fontFamily: root.fontFamily
             }
 
             FormField {
               id: labelField
-              label: "Label (optional)"
-              placeholder: "Home media"
+              width: parent.width
+              label: i18n.t("form.label")
+              placeholder: i18n.t("form.labelPlaceholder")
               nextField: serverField
             }
 
@@ -649,18 +740,18 @@ Panel {
               FormField {
                 id: serverField
                 Layout.fillWidth: true
-                Layout.preferredWidth: (parent.width - Style.space(8)) / 2
-                label: "Server"
-                placeholder: "nas.local or 192.168.1.10"
+                Layout.preferredWidth: 0
+                label: i18n.t("form.server")
+                placeholder: i18n.t("form.serverPlaceholder")
                 nextField: shareField
               }
 
               FormField {
                 id: shareField
                 Layout.fillWidth: true
-                Layout.preferredWidth: (parent.width - Style.space(8)) / 2
-                label: "Share"
-                placeholder: "media"
+                Layout.preferredWidth: 0
+                label: i18n.t("form.share")
+                placeholder: i18n.t("form.sharePlaceholder")
                 nextField: domainField
               }
             }
@@ -672,26 +763,27 @@ Panel {
               FormField {
                 id: domainField
                 Layout.fillWidth: true
-                Layout.preferredWidth: (parent.width - Style.space(8)) / 2
-                label: "Domain (optional)"
-                placeholder: "WORKGROUP"
+                Layout.preferredWidth: 0
+                label: i18n.t("form.domain")
+                placeholder: i18n.t("form.domainPlaceholder")
                 nextField: userField
               }
 
               FormField {
                 id: userField
                 Layout.fillWidth: true
-                Layout.preferredWidth: (parent.width - Style.space(8)) / 2
-                label: "User (optional)"
-                placeholder: "guest"
+                Layout.preferredWidth: 0
+                label: i18n.t("form.user")
+                placeholder: i18n.t("form.userPlaceholder")
                 nextField: passwordField
               }
             }
 
             FormField {
               id: passwordField
-              label: "Password (optional)"
-              placeholder: "Leave empty for guest access"
+              width: parent.width
+              label: i18n.t("form.password")
+              placeholder: root.editingId !== "" ? i18n.t("form.passwordKeepPlaceholder") : i18n.t("form.passwordPlaceholder")
               password: true
               submitOnReturn: true
             }
@@ -709,13 +801,14 @@ Panel {
 
                 PanelToolTip {
                   visible: autoMountToggle.containsMouse
-                  text: root.formAutoMount ? "Auto-mount is on" : "Try to mount automatically"
+                  text: root.formAutoMount ? i18n.t("form.autoMountOn") : i18n.t("form.autoMountOff")
                   fontFamily: root.fontFamily
                 }
               }
 
               Text {
-                text: "Auto-mount"
+                textFormat: Text.PlainText
+                text: i18n.t("form.autoMount")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
@@ -736,13 +829,14 @@ Panel {
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: root.cancelAddForm()
+                  onClicked: root.cancelAddForm(true)
                 }
 
                 Text {
                   id: cancelText
+                  textFormat: Text.PlainText
                   anchors.centerIn: parent
-                  text: "Cancel"
+                  text: i18n.t("action.cancel")
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
@@ -767,8 +861,9 @@ Panel {
 
                 Text {
                   id: saveText
+                  textFormat: Text.PlainText
                   anchors.centerIn: parent
-                  text: "Save"
+                  text: i18n.t("action.save")
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
@@ -788,7 +883,7 @@ Panel {
     id: entryRoot
     required property var modelData
     required property int index
-    width: shareColumn.width
+    width: parent ? parent.width : 0
 
     readonly property bool isMounted: service.isShareMounted(modelData)
     readonly property bool isBusy: service.busyKey === "mount:" + modelData.id || service.busyKey === "unmount:" + modelData.id
@@ -822,6 +917,7 @@ Panel {
 
       Text {
         visible: !entryRoot.isBusy
+        textFormat: Text.PlainText
         text: entryRoot.isMounted ? "\uF07C" : "\uF233"
         color: entryRoot.isMounted ? root.foreground : root.dim
         font.family: root.fontFamily
@@ -846,7 +942,9 @@ Panel {
 
         Text {
           Layout.fillWidth: true
-          text: Model.shareSubtitle(entryRoot.modelData) + (entryRoot.modelData.autoMount ? "  · auto" : "")
+          text: entryRoot.modelData.autoMount
+            ? i18n.t("share.subtitleAuto").arg(Model.shareSubtitle(entryRoot.modelData))
+            : Model.shareSubtitle(entryRoot.modelData)
           // Subtitle embeds the server and share names (config).
           textFormat: Text.PlainText
           color: root.dim
@@ -858,8 +956,8 @@ Panel {
 
       PanelActionButton {
         visible: entryRoot.isMounted && !entryRoot.isBusy
-        iconText: "\uF054"
-        tooltipText: "Browse"
+        iconText: Commons.I18n.rightToLeft ? "\uF053" : "\uF054"
+        tooltipText: i18n.t("action.browse")
         foreground: root.foreground
         fontFamily: root.fontFamily
         Layout.alignment: Qt.AlignVCenter
@@ -869,7 +967,7 @@ Panel {
       PanelActionButton {
         visible: entryRoot.isMounted && !entryRoot.isBusy
         iconText: "\uF07B"
-        tooltipText: "Open in Files"
+        tooltipText: i18n.t("action.openInFiles")
         foreground: root.foreground
         fontFamily: root.fontFamily
         Layout.alignment: Qt.AlignVCenter
@@ -879,7 +977,7 @@ Panel {
       PanelActionButton {
         visible: entryRoot.isMounted && !entryRoot.isBusy
         iconText: "\uF052"
-        tooltipText: "Unmount"
+        tooltipText: i18n.t("action.unmount")
         foreground: root.foreground
         hoverColor: root.urgent
         fontFamily: root.fontFamily
@@ -888,8 +986,18 @@ Panel {
       }
 
       PanelActionButton {
+        visible: !entryRoot.isBusy
+        iconText: "\uF044"
+        tooltipText: i18n.t("action.edit")
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        Layout.alignment: Qt.AlignVCenter
+        onClicked: root.openEditForm(entryRoot.modelData)
+      }
+
+      PanelActionButton {
         iconText: "\uF1F8"
-        tooltipText: "Remove share"
+        tooltipText: i18n.t("action.remove")
         foreground: root.foreground
         hoverColor: root.urgent
         fontFamily: root.fontFamily
@@ -903,7 +1011,7 @@ Panel {
     id: fileRow
     required property var modelData
     required property int index
-    width: entryColumn.width
+    width: parent ? parent.width : 0
 
     hasCursor: root.cursorActive && root.focusSection === "browser" && root.entryIndex === index
     foreground: root.foreground
@@ -969,7 +1077,6 @@ Panel {
     function reset(value) { input.text = value }
     function focusInput() { input.forceActiveFocus() }
 
-    width: parent ? parent.width : implicitWidth
     spacing: Style.space(3)
 
     Text {
@@ -992,7 +1099,7 @@ Panel {
 
       Keys.onPressed: function(event) {
         if (event.key === Qt.Key_Escape) {
-          root.cancelAddForm()
+          root.cancelAddForm(true)
           event.accepted = true
         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
           if (field.submitOnReturn || !field.nextField) root.saveForm()

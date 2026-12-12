@@ -10,6 +10,14 @@ Item {
   id: root
 
   property var settings: ({})
+  // Only one bar instance (the IPC leader) should run background auto-mount
+  // retries and fuse-bridge startup so multi-monitor bars do not race gio.
+  property bool isLeader: true
+  property var strings: null
+
+  function tr(key, fallback) {
+    return strings ? strings.t(key, fallback) : fallback
+  }
 
   // ------------------------------------------------------------- public state
   property var shares: []
@@ -142,20 +150,33 @@ Item {
     if (dirty) persist()
   }
 
-  function addShare(fields) {
+  function addShare(fields, originalId) {
     var parts = Model.splitFormShare(fields)
-    if (!parts.share) return "Server and share are required"
-    // Reuse an existing id so editing the same target updates in place.
-    var next = null
+    if (!parts.share) return tr("error.serverShareRequired", "Server and share are required")
+    var replaceId = String(originalId || "")
+    var next = []
+    var replaced = false
     for (var i = 0; i < shares.length; i++) {
-      if (shares[i].id === parts.share.id) {
-        next = shares.slice()
-        next[i] = parts.share
-        break
+      var existing = shares[i]
+      if (replaceId !== "" && existing.id === replaceId) {
+        if (!replaced) {
+          next.push(parts.share)
+          replaced = true
+        }
+        continue
       }
+      if (existing.id === parts.share.id) {
+        if (!replaced) {
+          next.push(parts.share)
+          replaced = true
+        }
+        continue
+      }
+      next.push(existing)
     }
-    if (next === null) next = shares.concat([parts.share])
+    if (!replaced) next.push(parts.share)
     shares = next
+    if (replaceId !== "" && browseShareId === replaceId && replaceId !== parts.share.id) closeBrowser()
     // The keyring entry must exist by the time the next mount (manual or
     // auto) runs, so seed it before persisting; persist then scheduleAutoMount.
     if (parts.password !== "" && parts.share.user !== "")
@@ -165,17 +186,33 @@ Item {
     return ""
   }
 
+  // Serialized queue for keyring writes so multi-share v1 migration or rapid
+  // saves never kill an in-flight `secret-tool store` process.
+  property var _credentialQueue: []
+
   // Write the password into the session keyring under gvfs's lookup
   // attributes. It reaches secret-tool over stdin only (stdinEnabled), never
   // argv and never the share model.
   function storeCredential(share, password) {
     if (share.user === "" || password === "") return
-    credentialProc.user = share.user
-    credentialProc.server = share.server
-    credentialProc.domain = share.domain
-    credentialProc.label = "SMB " + share.server + "/" + share.share + " (" + share.user + ")"
-    credentialProc.secret = password
-    credentialProc.running = false
+    _credentialQueue.push({
+      user: share.user,
+      server: share.server,
+      domain: share.domain,
+      label: "SMB " + share.server + "/" + share.share + " (" + share.user + ")",
+      secret: password
+    })
+    drainCredentialQueue()
+  }
+
+  function drainCredentialQueue() {
+    if (credentialProc.running || _credentialQueue.length === 0) return
+    var job = _credentialQueue.shift()
+    credentialProc.user = job.user
+    credentialProc.server = job.server
+    credentialProc.domain = job.domain
+    credentialProc.label = job.label
+    credentialProc.secret = job.secret
     credentialProc.running = true
   }
 
@@ -200,7 +237,7 @@ Item {
     if (!share || busyKey !== "") return
     if (isShareMounted(share)) return
     lastError = ""
-    if (!silent) actionStatus = "Mounting " + share.label + "…"
+    if (!silent) actionStatus = tr("status.mounting", "Mounting %1…").arg(share.label)
     busyKey = "mount:" + share.id
     opTimedOut = ""
     opWatchdog.restart()
@@ -213,13 +250,11 @@ Item {
     // populated after keyring changes; the URI stays credential-free.
     mountProc.command = ["bash", "-c",
       "set -o noglob\n" +
-      "pw=$(secret-tool lookup \\\n" +
-      "  xdg:schema org.gnome.keyring.NetworkPassword \\\n" +
-      "  user \"$3\" server \"$4\" protocol smb${5:+ domain \"$5\"} 2>/dev/null) || pw=\"\"\n" +
+      "attrs=(xdg:schema org.gnome.keyring.NetworkPassword user \"$3\" server \"$4\" protocol smb)\n" +
+      "[ -n \"$5\" ] && attrs+=(domain \"$5\")\n" +
+      "pw=$(secret-tool lookup \"${attrs[@]}\" 2>/dev/null) || pw=\"\"\n" +
       "if [ -n \"$pw\" ]; then\n" +
-      "  printf %s \"$pw\" | secret-tool store --label \"$2\" \\\n" +
-      "    xdg:schema org.gnome.keyring.NetworkPassword \\\n" +
-      "    user \"$3\" server \"$4\" protocol smb${5:+ domain \"$5\"}\n" +
+      "  printf %s \"$pw\" | secret-tool store --label \"$2\" \"${attrs[@]}\"\n" +
       "fi\n" +
       "exec gio mount \"$1\"", "--",
       Model.buildSmbUri(share.server, share.share, share.domain, share.user),
@@ -232,7 +267,8 @@ Item {
     if (!share || busyKey !== "") return
     var fusePath = fusePathFor(share)
     if (fusePath === "") return
-    actionStatus = "Unmounting " + share.label + "…"
+    lastError = ""
+    actionStatus = tr("status.unmounting", "Unmounting %1…").arg(share.label)
     busyKey = "unmount:" + share.id
     opTimedOut = ""
     opWatchdog.restart()
@@ -325,7 +361,7 @@ Item {
     if (!share) return
     var dir = fullBrowsePath(share)
     if (dir === "" || !name) return
-    Quickshell.execDetached(["xdg-open", dir + "/" + name])
+    Quickshell.execDetached(["uwsm-app", "--", "xdg-open", dir + "/" + name])
   }
 
   // ------------------------------------------------------------- processes
@@ -346,6 +382,9 @@ Item {
     // visible exactly once: migrated to the keyring, then the file is
     // rewritten credential-free by persist().
     onLoaded: root.reloadSharesFromText(text())
+    // Re-read on change (including external edits and sibling-monitor saves):
+    // `text()` is stale inside onFileChanged, so reload() -> onLoaded.
+    onFileChanged: reload()
     onLoadFailed: root.applyShares([])
   }
 
@@ -408,11 +447,12 @@ Item {
       "[ -n \"$2\" ] || { read -r _ || true; exit 0; }\n" +
       "IFS= read -r pw || true\n" +
       "[ -n \"$pw\" ] || exit 0\n" +
-      "printf %s \"$pw\" | secret-tool store --label \"$1\" \\\n" +
-      "  xdg:schema org.gnome.keyring.NetworkPassword \\\n" +
-      "  user \"$2\" server \"$3\" protocol smb${4:+ domain \"$4\"}", "--",
+      "attrs=(xdg:schema org.gnome.keyring.NetworkPassword user \"$2\" server \"$3\" protocol smb)\n" +
+      "[ -n \"$4\" ] && attrs+=(domain \"$4\")\n" +
+      "printf %s \"$pw\" | secret-tool store --label \"$1\" \"${attrs[@]}\"", "--",
       credentialProc.label, credentialProc.user, credentialProc.server, credentialProc.domain]
     onStarted: { write(secret + "\n"); secret = "" }
+    onExited: root.drainCredentialQueue()
   }
 
   Process {
@@ -445,48 +485,50 @@ Item {
     onExited: function(exitCode) {
       if (shareId !== "" && ("mount:" + shareId) === root.opTimedOut) return
       opWatchdog.stop()
-      var share = shareById(shareId)
+      var share = root.shareById(shareId)
       var errText = String(mountStderr.text || "")
       var outText = String(mountStdout.text || "")
-      busyKey = ""
+      root.busyKey = ""
       if (exitCode === 0) {
-        lastError = ""
-        if (!silent && share) actionStatus = "Mounted " + share.label
+        root.lastError = ""
+        if (!silent && share) root.actionStatus = root.tr("status.mounted", "Mounted %1").arg(share.label)
         actionStatusTimer.restart()
       } else {
-        var message = Model.elideError(errText || outText || "Mount failed")
+        var message = Model.elideError(errText || outText || root.tr("error.mountFailed", "Mount failed"))
         if (!silent) {
-          lastError = message
-          actionStatus = ""
+          root.lastError = message
+          root.actionStatus = ""
         } else {
           // Auto-mount retries stay quiet; the row simply stays unmounted.
           console.warn("smb: automount failed for", shareId, message)
         }
       }
-      refreshMounted()
+      root.refreshMounted()
     }
   }
 
   Process {
     id: unmountProc
     property string shareId: ""
-    stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: if (text.trim() !== "") root.lastError = Model.elideError(text)
-    }
+    stdout: StdioCollector { id: unmountStdout; waitForEnd: true }
+    stderr: StdioCollector { id: unmountStderr; waitForEnd: true }
     onExited: function(exitCode) {
       if (shareId !== "" && ("unmount:" + shareId) === root.opTimedOut) return
       opWatchdog.stop()
-      busyKey = ""
-      var share = shareById(shareId)
+      var errText = String(unmountStderr.text || "")
+      var outText = String(unmountStdout.text || "")
+      root.busyKey = ""
+      var share = root.shareById(shareId)
       if (exitCode === 0) {
-        lastError = ""
-        if (share) actionStatus = "Unmounted " + share.label
+        root.lastError = ""
+        if (share) root.actionStatus = root.tr("status.unmounted", "Unmounted %1").arg(share.label)
         actionStatusTimer.restart()
-        if (browseShareId === shareId) closeBrowser()
+        if (root.browseShareId === shareId) root.closeBrowser()
+      } else {
+        root.actionStatus = ""
+        root.lastError = Model.elideError(errText || outText || root.tr("error.unmountFailed", "Unmount failed"))
       }
-      refreshMounted()
+      root.refreshMounted()
     }
   }
 
@@ -503,7 +545,7 @@ Item {
         return
       }
       opWatchdog.stop()
-      busyKey = ""
+      root.busyKey = ""
       var wanted = root.currentBrowseDir()
       var navigated = wanted !== "" && requestedDir !== wanted
       requestedDir = ""
@@ -515,13 +557,13 @@ Item {
         return
       }
       if (wanted === "") return  // browser closed mid-flight: drop quietly
-      browseLoading = false
+      root.browseLoading = false
       if (exitCode === 0) {
-        browseEntries = Model.parseListing(lsStdout.text)
-        browseError = ""
+        root.browseEntries = Model.parseListing(lsStdout.text)
+        root.browseError = ""
       } else {
-        browseEntries = []
-        browseError = Model.elideError(lsStderr.text || "Could not list directory", 120)
+        root.browseEntries = []
+        root.browseError = Model.elideError(lsStderr.text || root.tr("error.listDirFailed", "Could not list directory"), 120)
       }
     }
   }
@@ -549,7 +591,7 @@ Item {
   property int autoMountCursor: 0
 
   function runAutoMountScan() {
-    if (root.busyKey !== "") return
+    if (!root.isLeader || root.busyKey !== "") return
     var n = root.shares.length
     if (n === 0) return
     // Still one attempt per scan - busyKey serializes the rest, which is what
@@ -569,7 +611,7 @@ Item {
   // Prompt follow-through: a freshly toggled flag mounts within seconds,
   // not on the next slow retry tick.
   function scheduleAutoMount() {
-    autoMountSoon.restart()
+    if (root.isLeader) autoMountSoon.restart()
   }
 
   Timer {
@@ -583,7 +625,7 @@ Item {
     id: autoMountTimer
     interval: root.autoRetrySec * 1000
     repeat: true
-    running: true
+    running: root.isLeader
     onTriggered: root.runAutoMountScan()
   }
 
@@ -599,9 +641,10 @@ Item {
       console.warn("smb: operation timed out:", timedOut)
       root.opTimedOut = timedOut
       root.busyKey = ""
+      var timeoutMsg = root.tr("error.timeout", "Operation timed out")
       if (timedOut === "browse") {
         root.browseLoading = false
-        root.browseError = "Operation timed out"
+        root.browseError = timeoutMsg
       }
       // Clear the in-progress message too. The status line renders actionStatus
       // in preference to lastError, so leaving "Mounting X…" set means the
@@ -609,7 +652,7 @@ Item {
       // message indefinitely, because actionStatusTimer is only started by the
       // paths that actually complete.
       root.actionStatus = ""
-      root.lastError = "Operation timed out"
+      root.lastError = timeoutMsg
       // Kill whichever proc is wedged so a dead `gio`/`ls` does not linger
       // holding its pipe. Late onExited is dropped via opTimedOut.
       if (mountProc.running) mountProc.running = false
@@ -624,6 +667,7 @@ Item {
   // path ever appears — which reads as "connect hangs forever". Some
   // sessions lack the autostart entry, so claim it ourselves.
   function ensureFuseBridge() {
+    if (!root.isLeader) return
     Quickshell.execDetached(["bash", "-c",
       "pgrep -x gvfsd-fuse >/dev/null && exit 0\n" +
       "export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n" +
@@ -631,7 +675,17 @@ Item {
       "exec /usr/lib/gvfsd-fuse -f \"$XDG_RUNTIME_DIR/gvfs\""])
   }
 
+  onIsLeaderChanged: {
+    if (isLeader) {
+      ensureFuseBridge()
+      scheduleAutoMount()
+    } else {
+      autoMountSoon.stop()
+    }
+  }
+
   Component.onCompleted: {
+    if (Quickshell.env("XDG_RUNTIME_DIR") === "") uidProc.running = true
     ensureFuseBridge()
     refreshMounted()
   }

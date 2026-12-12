@@ -9,8 +9,9 @@ manage SMB/CIFS network shares directly from the bar.
 
 ## Features
 
-- Bar widget showing the number of currently-mounted shares.
-- Click to open a panel listing all saved shares and their mount state.
+- Bar icon indicating when one or more shares are mounted (left-click toggles
+  the panel; right-click refreshes mount state).
+- Panel listing all saved shares, their mount state, and total mounted count.
 - Add / edit / remove share definitions (label, server, share, domain, user).
 - One-click mount / unmount via `gio mount` (gvfs).
 - Browse a mounted share's directory listing in-panel, and open it in your
@@ -51,8 +52,7 @@ default — no extra packages to install.
 
 ## Configuration
 
-The widget exposes two settings (Setup → Widgets, or
-`omarchy bar set isaact135.network-shares <key> <value>`):
+The widget exposes two settings via `omarchy bar set isaact135.network-shares <key> <value>` (or inline under `bar.layout` in `~/.config/omarchy/shell.json`; enable/disable the plugin under Setup → Plugins):
 
 | Key                 | Default | Description                                  |
 |---------------------|---------|----------------------------------------------|

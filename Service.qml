@@ -154,28 +154,9 @@ Item {
     var parts = Model.splitFormShare(fields)
     if (!parts.share) return tr("error.serverShareRequired", "Server and share are required")
     var replaceId = String(originalId || "")
-    var next = []
-    var replaced = false
-    for (var i = 0; i < shares.length; i++) {
-      var existing = shares[i]
-      if (replaceId !== "" && existing.id === replaceId) {
-        if (!replaced) {
-          next.push(parts.share)
-          replaced = true
-        }
-        continue
-      }
-      if (existing.id === parts.share.id) {
-        if (!replaced) {
-          next.push(parts.share)
-          replaced = true
-        }
-        continue
-      }
-      next.push(existing)
-    }
-    if (!replaced) next.push(parts.share)
-    shares = next
+    var saved = Model.saveShareList(shares, parts.share, replaceId)
+    if (saved.conflict) return tr("error.shareExists", "A share for that server and share already exists")
+    shares = saved.shares
     if (replaceId !== "" && browseShareId === replaceId && replaceId !== parts.share.id) closeBrowser()
     // The keyring entry must exist by the time the next mount (manual or
     // auto) runs, so seed it before persisting; persist then scheduleAutoMount.

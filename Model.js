@@ -70,6 +70,48 @@ function shareSubtitle(share) {
   return "//" + auth + share.server + "/" + share.share
 }
 
+// Return an existing share that would collide with `candidate` when saving
+// (ignoring the share being edited, `originalId`), or null if safe. Checks
+// both derived id equality and case-insensitive server+share target equality
+// so neither adding nor editing can silently overwrite or merge another record.
+function findConflictingShare(shares, candidate, originalId) {
+  if (!candidate) return null
+  var list = Array.isArray(shares) ? shares : []
+  var replaceId = String(originalId || "")
+  for (var i = 0; i < list.length; i++) {
+    var existing = list[i]
+    if (!existing) continue
+    if (replaceId !== "" && existing.id === replaceId) continue
+    if (existing.id === candidate.id) return existing
+    if (sameToken(existing.server, candidate.server) && sameToken(existing.share, candidate.share))
+      return existing
+  }
+  return null
+}
+
+// Compute the updated shares array for an add or edit without mutating the
+// input. Returns { conflict: existingShare, shares: null } if another saved
+// share already owns the destination id or server+share target.
+function saveShareList(shares, candidate, originalId) {
+  var list = Array.isArray(shares) ? shares : []
+  var conflict = findConflictingShare(list, candidate, originalId)
+  if (conflict) return { conflict: conflict, shares: null }
+  var replaceId = String(originalId || "")
+  var next = []
+  var replaced = false
+  for (var i = 0; i < list.length; i++) {
+    var existing = list[i]
+    if (replaceId !== "" && existing && existing.id === replaceId) {
+      next.push(candidate)
+      replaced = true
+    } else {
+      next.push(existing)
+    }
+  }
+  if (!replaced) next.push(candidate)
+  return { conflict: null, shares: next }
+}
+
 // smb URI as gvfs addresses it. Credentials never go in the URI — passwords
 // live in the session keyring under gvfs's lookup attributes (see Service).
 // Only the share segment is percent-encoded; userinfo stays raw because gvfs
@@ -237,6 +279,8 @@ if (typeof module !== "undefined" && typeof module.exports !== "undefined") {
     parseSharesFile: parseSharesFile,
     slug: slug,
     shareSubtitle: shareSubtitle,
+    findConflictingShare: findConflictingShare,
+    saveShareList: saveShareList,
     buildSmbUri: buildSmbUri,
     parseGvfsEntry: parseGvfsEntry,
     parseGvfsListing: parseGvfsListing,

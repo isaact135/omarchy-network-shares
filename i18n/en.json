@@ -45,6 +45,7 @@
   "status.unmounting": "Unmounting %1…",
   "status.unmounted": "Unmounted %1",
   "error.serverShareRequired": "Server and share are required",
+  "error.shareExists": "A share for that server and share already exists",
   "error.mountFailed": "Mount failed",
   "error.unmountFailed": "Unmount failed",
   "error.listDirFailed": "Could not list directory",
